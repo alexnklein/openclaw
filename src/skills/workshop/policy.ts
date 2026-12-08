@@ -17,7 +17,49 @@ function readLifecycleAction(params: unknown): SkillWorkshopLifecycleAction | un
   return action as SkillWorkshopLifecycleAction;
 }
 
-function lifecycleApprovalText(action: SkillWorkshopLifecycleAction): {
+function readBatchRejectProposalIds(params: unknown): string[] | undefined {
+  const raw = asNullableRecord(params)?.proposal_ids;
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    ids.push(trimmed);
+  }
+  return ids.length > 0 ? ids : undefined;
+}
+
+function formatBatchRejectDescription(ids: readonly string[]): string {
+  const maxListChars = 1400;
+  const shown: string[] = [];
+  let length = 0;
+  for (const id of ids) {
+    const addition = shown.length === 0 ? id.length : id.length + 2;
+    if (shown.length > 0 && length + addition > maxListChars) {
+      break;
+    }
+    shown.push(id);
+    length += addition;
+  }
+  const remaining = ids.length - shown.length;
+  const list = remaining > 0 ? `${shown.join(", ")} (+${remaining} more)` : shown.join(", ");
+  const noun = ids.length === 1 ? "proposal" : "proposals";
+  return `Reject ${ids.length} scoped pending workspace skill ${noun}: ${list}.`;
+}
+
+function lifecycleApprovalText(
+  action: SkillWorkshopLifecycleAction,
+  toolParams: unknown,
+): {
   title: string;
   description: string;
   severity: "info" | "warning";
@@ -30,6 +72,17 @@ function lifecycleApprovalText(action: SkillWorkshopLifecycleAction): {
     };
   }
   if (action === "reject") {
+    const batchIds = readBatchRejectProposalIds(toolParams);
+    if (batchIds) {
+      return {
+        title:
+          batchIds.length === 1
+            ? "Reject workspace skill proposal"
+            : `Reject ${batchIds.length} workspace skill proposals`,
+        description: formatBatchRejectDescription(batchIds),
+        severity: "info",
+      };
+    }
     return {
       title: "Reject workspace skill proposal",
       description: "Reject a pending workspace skill proposal.",
@@ -60,7 +113,7 @@ export function resolveSkillWorkshopToolApproval(params: {
   if (config.approvalPolicy === "auto") {
     return undefined;
   }
-  const text = lifecycleApprovalText(action);
+  const text = lifecycleApprovalText(action, params.toolParams);
   return {
     requireApproval: {
       ...text,

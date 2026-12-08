@@ -22,6 +22,7 @@ import {
   quarantineSkillProposal,
   readSkillProposalDraftDirectory,
   rejectSkillProposal,
+  rejectSkillProposalsBatch,
   resolvePendingSkillProposal,
   reviseSkillProposal,
 } from "./service.js";
@@ -722,6 +723,83 @@ describe("skill workshop proposals", () => {
         reason: "already applied",
       }),
     ).rejects.toThrow("Only pending proposals can be rejected");
+  });
+
+  it("batch-rejects an explicit scoped list of pending proposals and fails closed on invalid items", async () => {
+    const workspaceDir = await makeWorkspace();
+    const otherWorkspaceDir = await makeWorkspace();
+    const first = await proposeCreateSkill({
+      workspaceDir,
+      name: "Batch One",
+      description: "First batch reject candidate",
+      content: "# Batch One\n",
+    });
+    const second = await proposeCreateSkill({
+      workspaceDir,
+      name: "Batch Two",
+      description: "Second batch reject candidate",
+      content: "# Batch Two\n",
+    });
+    const keepPending = await proposeCreateSkill({
+      workspaceDir,
+      name: "Batch Keep",
+      description: "Must remain pending",
+      content: "# Batch Keep\n",
+    });
+    const foreign = await proposeCreateSkill({
+      workspaceDir: otherWorkspaceDir,
+      name: "Foreign Batch Skill",
+      description: "Different workspace",
+      content: "# Foreign\n",
+    });
+
+    await expect(
+      rejectSkillProposalsBatch({
+        workspaceDir,
+        proposalIds: [first.record.id, foreign.record.id],
+        reason: "should fail closed",
+      }),
+    ).rejects.toThrow(`Skill proposal not found: ${foreign.record.id}`);
+
+    // First proposal must still be pending because batch validation failed closed.
+    const afterFailed = await listSkillProposals({ workspaceDir });
+    expect(afterFailed.proposals.find((entry) => entry.id === first.record.id)?.status).toBe(
+      "pending",
+    );
+
+    await expect(
+      rejectSkillProposalsBatch({
+        workspaceDir,
+        proposalIds: [first.record.id, first.record.id],
+      }),
+    ).rejects.toThrow(`Duplicate proposal id in batch reject: ${first.record.id}`);
+
+    const rejected = await rejectSkillProposalsBatch({
+      workspaceDir,
+      proposalIds: [first.record.id, second.record.id],
+      reason: "approved backlog cleanup",
+    });
+    expect(rejected.map((record) => [record.id, record.status, record.statusReason])).toEqual([
+      [first.record.id, "rejected", "approved backlog cleanup"],
+      [second.record.id, "rejected", "approved backlog cleanup"],
+    ]);
+
+    const afterBatch = await listSkillProposals({ workspaceDir });
+    expect(afterBatch.proposals.find((entry) => entry.id === keepPending.record.id)?.status).toBe(
+      "pending",
+    );
+
+    await expect(
+      rejectSkillProposalsBatch({
+        workspaceDir,
+        proposalIds: [keepPending.record.id, first.record.id],
+      }),
+    ).rejects.toThrow("Only pending proposals can be rejected");
+    expect(
+      (await listSkillProposals({ workspaceDir })).proposals.find(
+        (entry) => entry.id === keepPending.record.id,
+      )?.status,
+    ).toBe("pending");
   });
 
   it("rebuilds the listing manifest when the fast manifest is corrupt", async () => {

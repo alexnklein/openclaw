@@ -419,4 +419,68 @@ describe("skill_workshop tool", () => {
       }),
     ).rejects.toThrow(`Skill proposal not found: ${(second.details as { id: string }).id}`);
   });
+
+  it("supports scoped batch rejection via action=reject with proposal_ids only", async () => {
+    const workspaceDir = await tempDirs.make("openclaw-skill-workshop-batch-");
+    const tool = createSkillWorkshopTool({ workspaceDir, config: {}, agentId: "main" });
+
+    const first = await tool.execute("call-1", {
+      action: "create",
+      name: "Batch Reject A",
+      description: "First batch reject proposal",
+      proposal_content: "# Batch Reject A\n",
+    });
+    const second = await tool.execute("call-2", {
+      action: "create",
+      name: "Batch Reject B",
+      description: "Second batch reject proposal",
+      proposal_content: "# Batch Reject B\n",
+    });
+    const keep = await tool.execute("call-3", {
+      action: "create",
+      name: "Batch Keep C",
+      description: "Keep pending",
+      proposal_content: "# Batch Keep C\n",
+    });
+    const firstId = (first.details as { id: string }).id;
+    const secondId = (second.details as { id: string }).id;
+    const keepId = (keep.details as { id: string }).id;
+
+    await expect(
+      tool.execute("call-bad-action", {
+        action: "apply",
+        proposal_ids: [firstId],
+      }),
+    ).rejects.toThrow("proposal_ids is only supported for action=reject");
+
+    await expect(
+      tool.execute("call-both", {
+        action: "reject",
+        proposal_id: firstId,
+        proposal_ids: [secondId],
+      }),
+    ).rejects.toThrow("Specify either proposal_id or proposal_ids, not both");
+
+    const batchResult = await tool.execute("call-batch", {
+      action: "reject",
+      proposal_ids: [firstId, secondId],
+      reason: "approved cleanup batch",
+    });
+    expect((batchResult.content[0] as { text: string }).text).toBe(
+      `Rejected 2 skill proposals: ${firstId}, ${secondId}.`,
+    );
+    expect(batchResult.details).toMatchObject({
+      status: "rejected",
+      count: 2,
+      ids: [firstId, secondId],
+    });
+
+    const pending = await tool.execute("call-list", {
+      action: "list",
+      status: "pending",
+    });
+    expect(
+      (pending.details as { proposals: Array<{ id: string }> }).proposals.map((p) => p.id),
+    ).toEqual([keepId]);
+  });
 });

@@ -9,10 +9,12 @@ import {
   applySkillProposal,
   inspectSkillProposal,
   listSkillProposals,
+  MAX_SKILL_PROPOSAL_BATCH_REJECT,
   proposeCreateSkill,
   proposeUpdateSkill,
   quarantineSkillProposal,
   rejectSkillProposal,
+  rejectSkillProposalsBatch,
   resolvePendingSkillProposal,
   reviseSkillProposal,
 } from "../../skills/workshop/service.js";
@@ -61,6 +63,14 @@ const SkillWorkshopToolSchema = Type.Object(
       Type.String({
         description:
           "Existing proposal id for action=inspect, action=revise, action=apply, action=reject, or action=quarantine.",
+      }),
+    ),
+    proposal_ids: Type.Optional(
+      Type.Array(Type.String(), {
+        minItems: 1,
+        maxItems: MAX_SKILL_PROPOSAL_BATCH_REJECT,
+        description:
+          "Scoped list of explicit pending proposal ids for action=reject only (mutually exclusive with proposal_id).",
       }),
     ),
     name: Type.Optional(
@@ -143,6 +153,9 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
     execute: async (_toolCallId, args) => {
       const params = asToolParamsRecord(args);
       const action = readStringParam(params, "action", { required: true });
+      if (params.proposal_ids !== undefined && action !== "reject") {
+        throw new ToolInputError("proposal_ids is only supported for action=reject");
+      }
 
       if (action === "list") {
         const proposals = listProposalEntries({
@@ -181,6 +194,42 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       }
 
       if (action === "reject") {
+        const proposalIds = readBatchRejectProposalIdsParam(params);
+        if (proposalIds) {
+          if (readStringParam(params, "proposal_id", { label: "proposal_id" })) {
+            throw new ToolInputError("Specify either proposal_id or proposal_ids, not both");
+          }
+          const rejected = await rejectSkillProposalsBatch({
+            workspaceDir: options.workspaceDir,
+            config: options.config,
+            proposalIds,
+            reason: readStringParam(params, "reason"),
+          });
+          const noun = rejected.length === 1 ? "proposal" : "proposals";
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `Rejected ${rejected.length} skill ${noun}: ${rejected.map((entry) => entry.id).join(", ")}.`,
+              },
+            ],
+            details: {
+              status: "rejected" as const,
+              count: rejected.length,
+              ids: rejected.map((entry) => entry.id),
+              proposals: rejected.map((entry) => ({
+                id: entry.id,
+                status: entry.status,
+                kind: entry.kind,
+                skillName: entry.target.skillName,
+                skillKey: entry.target.skillKey,
+                targetSkillFile: entry.target.skillFile,
+                scanState: entry.scan.state,
+                proposedVersion: entry.proposedVersion,
+              })),
+            },
+          };
+        }
         const rejected = await rejectSkillProposal({
           workspaceDir: options.workspaceDir,
           proposalId: readLifecycleProposalIdParam(params),
@@ -325,6 +374,35 @@ function readLifecycleProposalIdParam(params: Record<string, unknown>): string {
     required: true,
     label: "proposal_id",
   });
+}
+
+function readBatchRejectProposalIdsParam(params: Record<string, unknown>): string[] | undefined {
+  const raw = params.proposal_ids;
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new ToolInputError("proposal_ids must be a non-empty array of proposal ids");
+  }
+  if (raw.length > MAX_SKILL_PROPOSAL_BATCH_REJECT) {
+    throw new ToolInputError(
+      `proposal_ids accepts at most ${MAX_SKILL_PROPOSAL_BATCH_REJECT} proposal ids`,
+    );
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of raw.entries()) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new ToolInputError(`proposal_ids[${index}] must be a non-empty string`);
+    }
+    const id = entry.trim();
+    if (seen.has(id)) {
+      throw new ToolInputError(`Duplicate proposal_id in proposal_ids: ${id}`);
+    }
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
 }
 
 async function readProposalForInspect(

@@ -409,6 +409,48 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
     }
   });
 
+  it("requires one scoped approval listing all proposal_ids for skill_workshop batch reject", async () => {
+    mockCallGatewayTool.mockResolvedValueOnce({
+      id: "skill-workshop-batch-reject-approval",
+      decision: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+
+    const batchIds = [
+      "watcher-protocol-20260707-ba89590000",
+      "amazon-approved-order-20260710-aec820e57e",
+    ];
+    const result = await runBeforeToolCallHook({
+      toolName: "skill_workshop",
+      params: { action: "reject", proposal_ids: batchIds, reason: "approved cleanup" },
+      toolCallId: "call-skill-batch-reject",
+      ctx: {
+        agentId: "main",
+        sessionKey: "main",
+        config: {
+          skills: {
+            workshop: {
+              approvalPolicy: "pending",
+            },
+          },
+        },
+      },
+    });
+
+    expect(result).toEqual({
+      blocked: false,
+      params: { action: "reject", proposal_ids: batchIds, reason: "approved cleanup" },
+      approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+    const approvalCall = requireApprovalRequestCall("skill_workshop batch reject approval request");
+    expect(approvalCall.request.title).toBe("Reject 2 workspace skill proposals");
+    expect(approvalCall.request.description).toBe(
+      `Reject 2 scoped pending workspace skill proposals: ${batchIds.join(", ")}.`,
+    );
+    expect(approvalCall.request.severity).toBe("info");
+    expect(approvalCall.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(approvalCall.request.toolName).toBe("skill_workshop");
+  });
+
   it("runs trusted policies before skill_workshop lifecycle approval", async () => {
     const registry = createEmptyPluginRegistry();
     registry.trustedToolPolicies = [

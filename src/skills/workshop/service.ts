@@ -50,6 +50,7 @@ import {
   SKILL_WORKSHOP_SCHEMA,
   type SkillProposalActionInput,
   type SkillProposalApplyResult,
+  type SkillProposalBatchRejectInput,
   type SkillProposalCreateInput,
   type SkillProposalOrigin,
   type SkillProposalManifest,
@@ -474,10 +475,63 @@ export async function reviseSkillProposal(
   });
 }
 
+export const MAX_SKILL_PROPOSAL_BATCH_REJECT = 50;
+
 export async function rejectSkillProposal(
   input: SkillProposalActionInput,
 ): Promise<SkillProposalRecord> {
   return await markProposal(input, "rejected");
+}
+
+export async function rejectSkillProposalsBatch(
+  input: SkillProposalBatchRejectInput,
+): Promise<SkillProposalRecord[]> {
+  if (!Array.isArray(input.proposalIds) || input.proposalIds.length === 0) {
+    throw new Error("Batch reject requires at least one proposal id.");
+  }
+  if (input.proposalIds.length > MAX_SKILL_PROPOSAL_BATCH_REJECT) {
+    throw new Error(
+      `Batch reject accepts at most ${MAX_SKILL_PROPOSAL_BATCH_REJECT} proposal ids.`,
+    );
+  }
+  const normalizedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of input.proposalIds) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      throw new Error("Batch reject proposal ids must be non-empty strings.");
+    }
+    if (seen.has(id)) {
+      throw new Error(`Duplicate proposal id in batch reject: ${id}`);
+    }
+    seen.add(id);
+    normalizedIds.push(id);
+  }
+  // Pre-validate every scoped id in this workspace before mutating any proposal
+  // so invalid, cross-workspace, or non-pending entries fail closed as a batch.
+  for (const proposalId of normalizedIds) {
+    const read = await readRequiredProposal(proposalId, input.workspaceDir);
+    if (read.record.status !== "pending") {
+      throw new Error(
+        `Only pending proposals can be rejected. Current status: ${read.record.status} (${proposalId}).`,
+      );
+    }
+  }
+  const rejected: SkillProposalRecord[] = [];
+  for (const proposalId of normalizedIds) {
+    rejected.push(
+      await markProposal(
+        {
+          workspaceDir: input.workspaceDir,
+          config: input.config,
+          proposalId,
+          reason: input.reason,
+        },
+        "rejected",
+      ),
+    );
+  }
+  return rejected;
 }
 
 export async function quarantineSkillProposal(

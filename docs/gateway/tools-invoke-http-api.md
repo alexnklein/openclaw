@@ -146,6 +146,12 @@ To help group policies resolve context, you can optionally set:
 - `x-openclaw-message-channel: <channel>` (example: `slack`, `telegram`)
 - `x-openclaw-account-id: <accountId>` (when multiple accounts exist)
 
+For tools that request plugin approval, authenticated owners can supply an
+approval destination with `x-openclaw-message-channel` and
+`x-openclaw-message-to`. Use `x-openclaw-account-id` to select an account and
+`x-openclaw-thread-id` to specify a thread. The channel's configured approval
+routing and decision checks still apply.
+
 ## Responses
 
 - `200` → `{ ok: true, result }`
