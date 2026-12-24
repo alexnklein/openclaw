@@ -858,6 +858,8 @@ export const FIELD_HELP: Record<string, string> = {
     "Debounce window in milliseconds for coalescing rapid skill file changes before reload logic runs. Increase to reduce reload churn on frequent writes, or lower for faster edit feedback.",
   "skills.workshop.allowSymlinkTargetWrites":
     "Allows Skill Workshop apply to write through symlinked workspace skill paths whose real target is already trusted by skills.load.allowSymlinkTargets. Keep disabled unless operators intentionally want generated proposal applies to mutate those shared skill roots.",
+  "skills.workshop.approvalTimeoutMs":
+    "Timeout in milliseconds for Skill Workshop approval requests (1,000 to 600,000 ms). Leave unset to use 120,000 ms for single proposals and 540,000 ms for scoped batch actions; raise when operators review Telegram cards asynchronously.",
   approvals:
     "Approval routing controls for forwarding exec and plugin approval requests to chat destinations outside the originating session. Keep these disabled unless operators need explicit out-of-band approval visibility.",
   "approvals.exec":

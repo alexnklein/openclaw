@@ -4,7 +4,10 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH } from "../../infra/plugin-approvals.js";
 import type { PluginHookBeforeToolCallResult } from "../../plugins/hook-before-tool-call-result.js";
-import { resolveSkillWorkshopConfig } from "./config.js";
+import {
+  DEFAULT_SKILL_WORKSHOP_BATCH_APPROVAL_TIMEOUT_MS,
+  resolveSkillWorkshopConfig,
+} from "./config.js";
 
 const SKILL_WORKSHOP_LIFECYCLE_ACTIONS = new Set(["apply", "reject", "quarantine"]);
 
@@ -137,9 +140,15 @@ export function resolveSkillWorkshopToolApproval(params: {
     return undefined;
   }
   const text = lifecycleApprovalText(action, params.toolParams);
+  const batchIds =
+    action === "apply" || action === "reject" ? readBatchProposalIds(params.toolParams) : undefined;
+  const timeoutMs =
+    config.approvalTimeoutMs ??
+    (batchIds ? DEFAULT_SKILL_WORKSHOP_BATCH_APPROVAL_TIMEOUT_MS : undefined);
   return {
     requireApproval: {
       ...text,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       allowedDecisions: ["allow-once", "deny"],
     },
   };

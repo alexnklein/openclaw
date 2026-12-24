@@ -430,6 +430,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "skills.load.watch": "Watch Skills",
   "skills.load.watchDebounceMs": "Skills Watch Debounce (ms)",
   "skills.workshop.allowSymlinkTargetWrites": "Allow Skill Workshop Symlink Writes",
+  "skills.workshop.approvalTimeoutMs": "Skill Workshop Approval Timeout (ms)",
   "agents.defaults.skills": "Skills",
   "agents.defaults.subagents.delegationMode": "Sub-agent Delegation Mode",
   "agents.list[].subagents.delegationMode": "Sub-agent Delegation Mode",
