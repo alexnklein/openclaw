@@ -1,6 +1,8 @@
 // Workshop policy helpers validate generated skill drafts against workspace policy.
+import { createHash } from "node:crypto";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH } from "../../infra/plugin-approvals.js";
 import type { PluginHookBeforeToolCallResult } from "../../plugins/hook-before-tool-call-result.js";
 import { resolveSkillWorkshopConfig } from "./config.js";
 
@@ -17,7 +19,7 @@ function readLifecycleAction(params: unknown): SkillWorkshopLifecycleAction | un
   return action as SkillWorkshopLifecycleAction;
 }
 
-function readBatchRejectProposalIds(params: unknown): string[] | undefined {
+function readBatchProposalIds(params: unknown): string[] | undefined {
   const raw = asNullableRecord(params)?.proposal_ids;
   if (!Array.isArray(raw)) {
     return undefined;
@@ -38,22 +40,32 @@ function readBatchRejectProposalIds(params: unknown): string[] | undefined {
   return ids.length > 0 ? ids : undefined;
 }
 
-function formatBatchRejectDescription(ids: readonly string[]): string {
-  const maxListChars = 1400;
-  const shown: string[] = [];
-  let length = 0;
+function formatBatchProposalDescription(verb: "Apply" | "Reject", ids: readonly string[]): string {
+  const noun = ids.length === 1 ? "proposal" : "proposals";
+  const prefix = `${verb} ${ids.length} scoped pending workspace skill ${noun}`;
+  const fullDescription = `${prefix}: ${ids.join(", ")}.`;
+  if (fullDescription.length <= PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH) {
+    return fullDescription;
+  }
+
+  // The operator can match the card to the exact ID list reviewed before the request.
+  const scope = createHash("sha256").update(JSON.stringify(ids)).digest("hex");
+  const suffix = ` List SHA-256: ${scope}.`;
+  let shown = "";
+  let shownCount = 0;
   for (const id of ids) {
-    const addition = shown.length === 0 ? id.length : id.length + 2;
-    if (shown.length > 0 && length + addition > maxListChars) {
+    const next = shown ? `${shown}, ${id}` : id;
+    const remaining = ids.length - shownCount - 1;
+    const candidate = `${prefix}: ${next} (+${remaining} more).${suffix}`;
+    if (candidate.length > PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH) {
       break;
     }
-    shown.push(id);
-    length += addition;
+    shown = next;
+    shownCount += 1;
   }
-  const remaining = ids.length - shown.length;
-  const list = remaining > 0 ? `${shown.join(", ")} (+${remaining} more)` : shown.join(", ");
-  const noun = ids.length === 1 ? "proposal" : "proposals";
-  return `Reject ${ids.length} scoped pending workspace skill ${noun}: ${list}.`;
+  return shown
+    ? `${prefix}: ${shown} (+${ids.length - shownCount} more).${suffix}`
+    : `${prefix}.${suffix}`;
 }
 
 function lifecycleApprovalText(
@@ -65,6 +77,17 @@ function lifecycleApprovalText(
   severity: "info" | "warning";
 } {
   if (action === "apply") {
+    const batchIds = readBatchProposalIds(toolParams);
+    if (batchIds) {
+      return {
+        title:
+          batchIds.length === 1
+            ? "Apply workspace skill proposal"
+            : `Apply ${batchIds.length} workspace skill proposals`,
+        description: formatBatchProposalDescription("Apply", batchIds),
+        severity: "warning",
+      };
+    }
     return {
       title: "Apply workspace skill proposal",
       description: "Apply a pending workspace skill proposal into live workspace skills.",
@@ -72,14 +95,14 @@ function lifecycleApprovalText(
     };
   }
   if (action === "reject") {
-    const batchIds = readBatchRejectProposalIds(toolParams);
+    const batchIds = readBatchProposalIds(toolParams);
     if (batchIds) {
       return {
         title:
           batchIds.length === 1
             ? "Reject workspace skill proposal"
             : `Reject ${batchIds.length} workspace skill proposals`,
-        description: formatBatchRejectDescription(batchIds),
+        description: formatBatchProposalDescription("Reject", batchIds),
         severity: "info",
       };
     }

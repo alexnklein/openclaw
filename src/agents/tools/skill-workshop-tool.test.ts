@@ -420,7 +420,7 @@ describe("skill_workshop tool", () => {
     ).rejects.toThrow(`Skill proposal not found: ${(second.details as { id: string }).id}`);
   });
 
-  it("supports scoped batch rejection via action=reject with proposal_ids only", async () => {
+  it("supports scoped batch apply and reject via proposal_ids while rejecting unsupported actions", async () => {
     const workspaceDir = await tempDirs.make("openclaw-skill-workshop-batch-");
     const tool = createSkillWorkshopTool({ workspaceDir, config: {}, agentId: "main" });
 
@@ -442,37 +442,73 @@ describe("skill_workshop tool", () => {
       description: "Keep pending",
       proposal_content: "# Batch Keep C\n",
     });
+    const applyOne = await tool.execute("call-4", {
+      action: "create",
+      name: "Batch Apply D",
+      description: "Batch apply proposal D",
+      proposal_content: "# Batch Apply D\n",
+    });
+    const applyTwo = await tool.execute("call-5", {
+      action: "create",
+      name: "Batch Apply E",
+      description: "Batch apply proposal E",
+      proposal_content: "# Batch Apply E\n",
+    });
     const firstId = (first.details as { id: string }).id;
     const secondId = (second.details as { id: string }).id;
     const keepId = (keep.details as { id: string }).id;
+    const applyOneId = (applyOne.details as { id: string }).id;
+    const applyTwoId = (applyTwo.details as { id: string }).id;
 
     await expect(
       tool.execute("call-bad-action", {
-        action: "apply",
+        action: "quarantine",
         proposal_ids: [firstId],
       }),
-    ).rejects.toThrow("proposal_ids is only supported for action=reject");
+    ).rejects.toThrow("proposal_ids is only supported for action=apply or action=reject");
 
     await expect(
-      tool.execute("call-both", {
+      tool.execute("call-both-reject", {
         action: "reject",
         proposal_id: firstId,
         proposal_ids: [secondId],
       }),
     ).rejects.toThrow("Specify either proposal_id or proposal_ids, not both");
 
-    const batchResult = await tool.execute("call-batch", {
+    await expect(
+      tool.execute("call-both-apply", {
+        action: "apply",
+        proposal_id: applyOneId,
+        proposal_ids: [applyTwoId],
+      }),
+    ).rejects.toThrow("Specify either proposal_id or proposal_ids, not both");
+
+    const batchRejectResult = await tool.execute("call-batch-reject", {
       action: "reject",
       proposal_ids: [firstId, secondId],
       reason: "approved cleanup batch",
     });
-    expect((batchResult.content[0] as { text: string }).text).toBe(
+    expect((batchRejectResult.content[0] as { text: string }).text).toBe(
       `Rejected 2 skill proposals: ${firstId}, ${secondId}.`,
     );
-    expect(batchResult.details).toMatchObject({
+    expect(batchRejectResult.details).toMatchObject({
       status: "rejected",
       count: 2,
       ids: [firstId, secondId],
+    });
+
+    const batchApplyResult = await tool.execute("call-batch-apply", {
+      action: "apply",
+      proposal_ids: [applyOneId, applyTwoId],
+      reason: "approved apply batch",
+    });
+    expect((batchApplyResult.content[0] as { text: string }).text).toBe(
+      `Applied 2 skill proposals: ${applyOneId}, ${applyTwoId}.`,
+    );
+    expect(batchApplyResult.details).toMatchObject({
+      status: "applied",
+      count: 2,
+      ids: [applyOneId, applyTwoId],
     });
 
     const pending = await tool.execute("call-list", {

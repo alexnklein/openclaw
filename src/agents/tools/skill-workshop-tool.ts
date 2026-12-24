@@ -7,8 +7,10 @@ import { Type } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   applySkillProposal,
+  applySkillProposalsBatch,
   inspectSkillProposal,
   listSkillProposals,
+  MAX_SKILL_PROPOSAL_BATCH_APPLY,
   MAX_SKILL_PROPOSAL_BATCH_REJECT,
   proposeCreateSkill,
   proposeUpdateSkill,
@@ -68,9 +70,9 @@ const SkillWorkshopToolSchema = Type.Object(
     proposal_ids: Type.Optional(
       Type.Array(Type.String(), {
         minItems: 1,
-        maxItems: MAX_SKILL_PROPOSAL_BATCH_REJECT,
+        maxItems: Math.max(MAX_SKILL_PROPOSAL_BATCH_APPLY, MAX_SKILL_PROPOSAL_BATCH_REJECT),
         description:
-          "Scoped list of explicit pending proposal ids for action=reject only (mutually exclusive with proposal_id).",
+          "Scoped list of explicit pending proposal ids for action=apply or action=reject (mutually exclusive with proposal_id).",
       }),
     ),
     name: Type.Optional(
@@ -153,8 +155,10 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
     execute: async (_toolCallId, args) => {
       const params = asToolParamsRecord(args);
       const action = readStringParam(params, "action", { required: true });
-      if (params.proposal_ids !== undefined && action !== "reject") {
-        throw new ToolInputError("proposal_ids is only supported for action=reject");
+      if (params.proposal_ids !== undefined && action !== "apply" && action !== "reject") {
+        throw new ToolInputError(
+          "proposal_ids is only supported for action=apply or action=reject",
+        );
       }
 
       if (action === "list") {
@@ -181,6 +185,23 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       }
 
       if (action === "apply") {
+        const proposalIds = readBatchProposalIdsParam(params, MAX_SKILL_PROPOSAL_BATCH_APPLY);
+        if (proposalIds) {
+          if (readStringParam(params, "proposal_id", { label: "proposal_id" })) {
+            throw new ToolInputError("Specify either proposal_id or proposal_ids, not both");
+          }
+          const applied = await applySkillProposalsBatch({
+            workspaceDir: options.workspaceDir,
+            config: options.config,
+            proposalIds,
+            reason: readStringParam(params, "reason"),
+          });
+          return batchActionResult(
+            "Applied",
+            "applied",
+            applied.map((entry) => entry.record),
+          );
+        }
         const applied = await applySkillProposal({
           workspaceDir: options.workspaceDir,
           config: options.config,
@@ -194,7 +215,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       }
 
       if (action === "reject") {
-        const proposalIds = readBatchRejectProposalIdsParam(params);
+        const proposalIds = readBatchProposalIdsParam(params, MAX_SKILL_PROPOSAL_BATCH_REJECT);
         if (proposalIds) {
           if (readStringParam(params, "proposal_id", { label: "proposal_id" })) {
             throw new ToolInputError("Specify either proposal_id or proposal_ids, not both");
@@ -205,30 +226,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
             proposalIds,
             reason: readStringParam(params, "reason"),
           });
-          const noun = rejected.length === 1 ? "proposal" : "proposals";
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: `Rejected ${rejected.length} skill ${noun}: ${rejected.map((entry) => entry.id).join(", ")}.`,
-              },
-            ],
-            details: {
-              status: "rejected" as const,
-              count: rejected.length,
-              ids: rejected.map((entry) => entry.id),
-              proposals: rejected.map((entry) => ({
-                id: entry.id,
-                status: entry.status,
-                kind: entry.kind,
-                skillName: entry.target.skillName,
-                skillKey: entry.target.skillKey,
-                targetSkillFile: entry.target.skillFile,
-                scanState: entry.scan.state,
-                proposedVersion: entry.proposedVersion,
-              })),
-            },
-          };
+          return batchActionResult("Rejected", "rejected", rejected);
         }
         const rejected = await rejectSkillProposal({
           workspaceDir: options.workspaceDir,
@@ -376,7 +374,41 @@ function readLifecycleProposalIdParam(params: Record<string, unknown>): string {
   });
 }
 
-function readBatchRejectProposalIdsParam(params: Record<string, unknown>): string[] | undefined {
+function batchActionResult(
+  verb: "Applied" | "Rejected",
+  status: "applied" | "rejected",
+  records: readonly SkillProposalRecord[],
+) {
+  const noun = records.length === 1 ? "proposal" : "proposals";
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: `${verb} ${records.length} skill ${noun}: ${records.map((entry) => entry.id).join(", ")}.`,
+      },
+    ],
+    details: {
+      status,
+      count: records.length,
+      ids: records.map((entry) => entry.id),
+      proposals: records.map((entry) => ({
+        id: entry.id,
+        status: entry.status,
+        kind: entry.kind,
+        skillName: entry.target.skillName,
+        skillKey: entry.target.skillKey,
+        targetSkillFile: entry.target.skillFile,
+        scanState: entry.scan.state,
+        proposedVersion: entry.proposedVersion,
+      })),
+    },
+  };
+}
+
+function readBatchProposalIdsParam(
+  params: Record<string, unknown>,
+  maxCount: number,
+): string[] | undefined {
   const raw = params.proposal_ids;
   if (raw === undefined) {
     return undefined;
@@ -384,10 +416,8 @@ function readBatchRejectProposalIdsParam(params: Record<string, unknown>): strin
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new ToolInputError("proposal_ids must be a non-empty array of proposal ids");
   }
-  if (raw.length > MAX_SKILL_PROPOSAL_BATCH_REJECT) {
-    throw new ToolInputError(
-      `proposal_ids accepts at most ${MAX_SKILL_PROPOSAL_BATCH_REJECT} proposal ids`,
-    );
+  if (raw.length > maxCount) {
+    throw new ToolInputError(`proposal_ids accepts at most ${maxCount} proposal ids`);
   }
   const ids: string[] = [];
   const seen = new Set<string>();

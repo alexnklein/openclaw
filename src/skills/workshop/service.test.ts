@@ -15,6 +15,7 @@ import {
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import {
   applySkillProposal,
+  applySkillProposalsBatch,
   inspectSkillProposal,
   listSkillProposals,
   proposeCreateSkill,
@@ -800,6 +801,83 @@ describe("skill workshop proposals", () => {
         (entry) => entry.id === keepPending.record.id,
       )?.status,
     ).toBe("pending");
+  });
+
+  it("batch-applies an explicit scoped list of creates/updates and fails closed on stale or colliding items", async () => {
+    const workspaceDir = await makeWorkspace();
+    await writeSkill({
+      dir: path.join(workspaceDir, "skills", "existing-skill"),
+      name: "existing-skill",
+      description: "Existing live skill",
+      body: "# Original Live\n",
+    });
+
+    const createOne = await proposeCreateSkill({
+      workspaceDir,
+      name: "Batch Create One",
+      description: "First batch create",
+      content: "# Batch Create One\n",
+    });
+    const updateOne = await proposeUpdateSkill({
+      workspaceDir,
+      skillName: "existing-skill",
+      description: "Updated live skill",
+      content: "# Updated Live\n",
+    });
+    const collidingUpdate = await proposeUpdateSkill({
+      workspaceDir,
+      skillName: "existing-skill",
+      description: "Colliding live skill update",
+      content: "# Colliding Live\n",
+    });
+
+    // Target collision inside one batch fails closed before mutating any skill.
+    await expect(
+      applySkillProposalsBatch({
+        workspaceDir,
+        proposalIds: [createOne.record.id, updateOne.record.id, collidingUpdate.record.id],
+      }),
+    ).rejects.toThrow("Duplicate target in batch apply: existing-skill");
+    await expect(
+      fs.readFile(path.join(workspaceDir, "skills", "batch-create-one", "SKILL.md"), "utf8"),
+    ).rejects.toThrow();
+
+    // Valid disjoint batch applies all items and refreshes live workspace skills.
+    const applied = await applySkillProposalsBatch({
+      workspaceDir,
+      proposalIds: [createOne.record.id, updateOne.record.id],
+      reason: "approved batch apply",
+    });
+    expect(applied.map((entry) => [entry.record.id, entry.record.status])).toEqual([
+      [createOne.record.id, "applied"],
+      [updateOne.record.id, "applied"],
+    ]);
+    expect(
+      await fs.readFile(path.join(workspaceDir, "skills", "batch-create-one", "SKILL.md"), "utf8"),
+    ).toContain("# Batch Create One");
+    expect(
+      await fs.readFile(path.join(workspaceDir, "skills", "existing-skill", "SKILL.md"), "utf8"),
+    ).toContain("# Updated Live");
+
+    // Stale item later in a batch fails closed without applying earlier clean items.
+    const createTwo = await proposeCreateSkill({
+      workspaceDir,
+      name: "Batch Create Two",
+      description: "Second batch create",
+      content: "# Batch Create Two\n",
+    });
+    await expect(
+      applySkillProposalsBatch({
+        workspaceDir,
+        proposalIds: [createTwo.record.id, collidingUpdate.record.id],
+      }),
+    ).rejects.toThrow("Target skill changed after proposal creation; proposal marked stale.");
+    await expect(
+      fs.readFile(path.join(workspaceDir, "skills", "batch-create-two", "SKILL.md"), "utf8"),
+    ).rejects.toThrow();
+    expect((await inspectSkillProposal(createTwo.record.id, { workspaceDir }))?.record.status).toBe(
+      "pending",
+    );
   });
 
   it("rebuilds the listing manifest when the fast manifest is corrupt", async () => {

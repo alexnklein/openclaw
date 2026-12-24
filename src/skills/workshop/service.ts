@@ -50,7 +50,7 @@ import {
   SKILL_WORKSHOP_SCHEMA,
   type SkillProposalActionInput,
   type SkillProposalApplyResult,
-  type SkillProposalBatchRejectInput,
+  type SkillProposalBatchInput,
   type SkillProposalCreateInput,
   type SkillProposalOrigin,
   type SkillProposalManifest,
@@ -475,7 +475,36 @@ export async function reviseSkillProposal(
   });
 }
 
-export const MAX_SKILL_PROPOSAL_BATCH_REJECT = 50;
+const MAX_SKILL_PROPOSAL_BATCH = 50;
+export const MAX_SKILL_PROPOSAL_BATCH_APPLY = MAX_SKILL_PROPOSAL_BATCH;
+export const MAX_SKILL_PROPOSAL_BATCH_REJECT = MAX_SKILL_PROPOSAL_BATCH;
+
+function normalizeBatchProposalIds(
+  proposalIds: readonly string[],
+  actionLabel: string,
+  maxCount: number,
+): string[] {
+  if (!Array.isArray(proposalIds) || proposalIds.length === 0) {
+    throw new Error(`${actionLabel} requires at least one proposal id.`);
+  }
+  if (proposalIds.length > maxCount) {
+    throw new Error(`${actionLabel} accepts at most ${maxCount} proposal ids.`);
+  }
+  const normalizedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of proposalIds) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      throw new Error(`${actionLabel} proposal ids must be non-empty strings.`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`Duplicate proposal id in ${actionLabel.toLowerCase()}: ${id}`);
+    }
+    seen.add(id);
+    normalizedIds.push(id);
+  }
+  return normalizedIds;
+}
 
 export async function rejectSkillProposal(
   input: SkillProposalActionInput,
@@ -484,29 +513,13 @@ export async function rejectSkillProposal(
 }
 
 export async function rejectSkillProposalsBatch(
-  input: SkillProposalBatchRejectInput,
+  input: SkillProposalBatchInput,
 ): Promise<SkillProposalRecord[]> {
-  if (!Array.isArray(input.proposalIds) || input.proposalIds.length === 0) {
-    throw new Error("Batch reject requires at least one proposal id.");
-  }
-  if (input.proposalIds.length > MAX_SKILL_PROPOSAL_BATCH_REJECT) {
-    throw new Error(
-      `Batch reject accepts at most ${MAX_SKILL_PROPOSAL_BATCH_REJECT} proposal ids.`,
-    );
-  }
-  const normalizedIds: string[] = [];
-  const seen = new Set<string>();
-  for (const rawId of input.proposalIds) {
-    const id = typeof rawId === "string" ? rawId.trim() : "";
-    if (!id) {
-      throw new Error("Batch reject proposal ids must be non-empty strings.");
-    }
-    if (seen.has(id)) {
-      throw new Error(`Duplicate proposal id in batch reject: ${id}`);
-    }
-    seen.add(id);
-    normalizedIds.push(id);
-  }
+  const normalizedIds = normalizeBatchProposalIds(
+    input.proposalIds,
+    "Batch reject",
+    MAX_SKILL_PROPOSAL_BATCH_REJECT,
+  );
   // Pre-validate every scoped id in this workspace before mutating any proposal
   // so invalid, cross-workspace, or non-pending entries fail closed as a batch.
   for (const proposalId of normalizedIds) {
@@ -555,49 +568,70 @@ export async function quarantineSkillProposal(
   });
 }
 
+function resolveWorkshopSymlinkPolicy(config?: OpenClawConfig): {
+  allowWrites: boolean;
+  allowedTargetRealPaths: string[];
+} {
+  const workshopConfig = resolveSkillWorkshopConfig(config);
+  return {
+    allowWrites: workshopConfig.allowSymlinkTargetWrites,
+    allowedTargetRealPaths: workshopConfig.allowSymlinkTargetWrites
+      ? resolveAllowedSkillSymlinkTargetRealPaths(config)
+      : [],
+  };
+}
+
+async function validateApplyProposalRead(params: {
+  workspaceDir: string;
+  symlinkPolicy: ReturnType<typeof resolveWorkshopSymlinkPolicy>;
+  read: SkillProposalReadResult;
+}) {
+  const { record, content } = params.read;
+  const draftHash = hashSkillProposalContent(content);
+  if (draftHash !== record.draftHash) {
+    throw new Error("Proposal draft changed without updating proposal metadata.");
+  }
+  const supportFiles = await readProposalSupportFiles(record);
+  const draftFrontmatter = readProposalFrontmatter(content);
+  if (!draftFrontmatter) {
+    throw new Error("Proposal draft must include proposal frontmatter.");
+  }
+  const scan = scanProposalBundle(content, supportFiles);
+  if (scan.state !== "clean") {
+    const updated = {
+      ...record,
+      status: "quarantined" as const,
+      updatedAt: new Date().toISOString(),
+      quarantinedAt: new Date().toISOString(),
+      scan: { ...scan, state: "quarantined" as const },
+      statusReason: "Proposal scan failed.",
+    };
+    await updateSkillProposalRecord({ record: updated });
+    throw new Error("Proposal scan failed; proposal was quarantined.");
+  }
+
+  assertInsideWorkspace(params.workspaceDir, record.target.skillFile, "skill file");
+  assertInsideWorkspace(params.workspaceDir, record.target.skillDir, "skill directory");
+  await assertWorkspaceSkillWriteTarget({
+    workspaceDir: params.workspaceDir,
+    filePath: record.target.skillFile,
+    symlinkPolicy: params.symlinkPolicy,
+  });
+  const targetState = await readApplyTargetState(record, supportFiles);
+  return { supportFiles, scan, targetState };
+}
+
 export async function applySkillProposal(
   input: SkillProposalActionInput,
 ): Promise<SkillProposalApplyResult> {
   return await withPendingSkillProposalMutation(input, "applied", async (read) => {
     const { record, content } = read;
-    const draftHash = hashSkillProposalContent(content);
-    if (draftHash !== record.draftHash) {
-      throw new Error("Proposal draft changed without updating proposal metadata.");
-    }
-    const supportFiles = await readProposalSupportFiles(record);
-    const draftFrontmatter = readProposalFrontmatter(content);
-    if (!draftFrontmatter) {
-      throw new Error("Proposal draft must include proposal frontmatter.");
-    }
-    const scan = scanProposalBundle(content, supportFiles);
-    if (scan.state !== "clean") {
-      const updated = {
-        ...record,
-        status: "quarantined" as const,
-        updatedAt: new Date().toISOString(),
-        quarantinedAt: new Date().toISOString(),
-        scan: { ...scan, state: "quarantined" as const },
-        statusReason: "Proposal scan failed.",
-      };
-      await updateSkillProposalRecord({ record: updated });
-      throw new Error("Proposal scan failed; proposal was quarantined.");
-    }
-
-    assertInsideWorkspace(input.workspaceDir, record.target.skillFile, "skill file");
-    assertInsideWorkspace(input.workspaceDir, record.target.skillDir, "skill directory");
-    const workshopConfig = resolveSkillWorkshopConfig(input.config);
-    const symlinkPolicy = {
-      allowWrites: workshopConfig.allowSymlinkTargetWrites,
-      allowedTargetRealPaths: workshopConfig.allowSymlinkTargetWrites
-        ? resolveAllowedSkillSymlinkTargetRealPaths(input.config)
-        : [],
-    };
-    await assertWorkspaceSkillWriteTarget({
+    const symlinkPolicy = resolveWorkshopSymlinkPolicy(input.config);
+    const { supportFiles, scan, targetState } = await validateApplyProposalRead({
       workspaceDir: input.workspaceDir,
-      filePath: record.target.skillFile,
       symlinkPolicy,
+      read,
     });
-    const targetState = await readApplyTargetState(record, supportFiles);
     const rollback = createSkillProposalRollback({
       proposalId: record.id,
       targetSkillFile: record.target.skillFile,
@@ -641,6 +675,60 @@ export async function applySkillProposal(
     await refreshSkillProposalManifest();
     return { record: applied, targetSkillFile: record.target.skillFile };
   });
+}
+
+export async function applySkillProposalsBatch(
+  input: SkillProposalBatchInput,
+): Promise<SkillProposalApplyResult[]> {
+  const normalizedIds = normalizeBatchProposalIds(
+    input.proposalIds,
+    "Batch apply",
+    MAX_SKILL_PROPOSAL_BATCH_APPLY,
+  );
+  const symlinkPolicy = resolveWorkshopSymlinkPolicy(input.config);
+  const seenTargetKeys = new Set<string>();
+  const seenTargetFiles = new Set<string>();
+  const seenTargetDirs = new Set<string>();
+  // Pre-validate every scoped proposal and detect target collisions before
+  // writing any live workspace skill so invalid batches fail closed.
+  for (const proposalId of normalizedIds) {
+    const read = await readRequiredProposal(proposalId, input.workspaceDir);
+    if (read.record.status !== "pending") {
+      throw new Error(
+        `Only pending proposals can be applied. Current status: ${read.record.status} (${proposalId}).`,
+      );
+    }
+    const resolvedFile = path.resolve(read.record.target.skillFile);
+    const resolvedDir = path.resolve(read.record.target.skillDir);
+    const targetKey = read.record.target.skillKey;
+    if (
+      seenTargetKeys.has(targetKey) ||
+      seenTargetFiles.has(resolvedFile) ||
+      seenTargetDirs.has(resolvedDir)
+    ) {
+      throw new Error(`Duplicate target in batch apply: ${targetKey} (${proposalId}).`);
+    }
+    seenTargetKeys.add(targetKey);
+    seenTargetFiles.add(resolvedFile);
+    seenTargetDirs.add(resolvedDir);
+    await validateApplyProposalRead({
+      workspaceDir: input.workspaceDir,
+      symlinkPolicy,
+      read,
+    });
+  }
+  const applied: SkillProposalApplyResult[] = [];
+  for (const proposalId of normalizedIds) {
+    applied.push(
+      await applySkillProposal({
+        workspaceDir: input.workspaceDir,
+        config: input.config,
+        proposalId,
+        reason: input.reason,
+      }),
+    );
+  }
+  return applied;
 }
 
 async function readApplyTargetState(
