@@ -67,6 +67,8 @@ export type SkillsWorkshopConfig = {
   allowSymlinkTargetWrites?: boolean;
   /** Whether proposal lifecycle actions need explicit approval. */
   approvalPolicy?: "pending" | "auto";
+  /** Timeout (ms) for Skill Workshop approval requests (1,000-600,000; batch calls default to 540,000). */
+  approvalTimeoutMs?: number;
   /** Maximum pending/quarantined proposals retained per workspace. */
   maxPending?: number;
   /** Maximum generated skill proposal size in bytes. */

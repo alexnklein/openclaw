@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS,
   CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS,
+  CODEX_DYNAMIC_SKILL_WORKSHOP_BATCH_TOOL_TIMEOUT_MS,
   CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS,
   CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS,
   CODEX_DYNAMIC_TOOL_TIMEOUT_MS,
@@ -142,6 +143,44 @@ describe("dynamic tool execution helpers", () => {
       }),
     ).toBe(CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS);
     expect(CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS).toBeGreaterThan(130_000);
+    expect(
+      resolveDynamicToolCallTimeoutMs({
+        call: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "call-skill-workshop-batch",
+          namespace: null,
+          tool: "skill_workshop",
+          arguments: {
+            action: "reject",
+            proposal_ids: ["proposal-1", "proposal-2"],
+          },
+        },
+        config: undefined,
+      }),
+    ).toBe(CODEX_DYNAMIC_SKILL_WORKSHOP_BATCH_TOOL_TIMEOUT_MS);
+    expect(
+      resolveDynamicToolCallTimeoutMs({
+        call: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "call-skill-workshop-configured",
+          namespace: null,
+          tool: "skill_workshop",
+          arguments: {
+            action: "apply",
+            proposal_id: "proposal-1",
+          },
+        },
+        config: {
+          skills: {
+            workshop: {
+              approvalTimeoutMs: 420_000,
+            },
+          },
+        },
+      }),
+    ).toBe(450_000);
   });
 
   it("uses media image config and caps excessive dynamic tool timeouts", () => {

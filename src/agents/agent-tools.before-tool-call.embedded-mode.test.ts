@@ -3,7 +3,9 @@
  * Ensures gateway approval requests use non-blocking semantics and preserve
  * plugin hook decisions.
  */
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validatePluginApprovalRequestParams } from "../../packages/gateway-protocol/src/index.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   getGlobalHookRunner,
@@ -407,6 +409,101 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
       expect(adjustedApprovalCall.request.toolCallId).toBe("call-skill-hook-apply");
       expect(runBeforeToolCallMock).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it.each([
+    { action: "reject" as const, count: 2, verb: "Reject", severity: "info" as const },
+    { action: "reject" as const, count: 12, verb: "Reject", severity: "info" as const },
+    { action: "reject" as const, count: 50, verb: "Reject", severity: "info" as const },
+    { action: "apply" as const, count: 2, verb: "Apply", severity: "warning" as const },
+    { action: "apply" as const, count: 35, verb: "Apply", severity: "warning" as const },
+    { action: "apply" as const, count: 50, verb: "Apply", severity: "warning" as const },
+  ])(
+    "requires one valid approval for $action batch of $count Workshop proposals",
+    async ({ action, count, verb, severity }) => {
+      mockCallGatewayTool.mockResolvedValueOnce({
+        id: `skill-workshop-batch-${action}-approval`,
+        decision: PluginApprovalResolutions.ALLOW_ONCE,
+      });
+
+      const batchIds = Array.from(
+        { length: count },
+        (_, index) => `workshop-test-skill-${index}-20261215-aec820e57e`,
+      );
+      const result = await runBeforeToolCallHook({
+        toolName: "skill_workshop",
+        params: { action, proposal_ids: batchIds, reason: `approved ${action}` },
+        toolCallId: `call-skill-batch-${action}-${count}`,
+        ctx: {
+          agentId: "main",
+          sessionKey: "main",
+          config: {
+            skills: {
+              workshop: {
+                approvalPolicy: "pending",
+              },
+            },
+          },
+        },
+      });
+
+      expect(result).toEqual({
+        blocked: false,
+        params: { action, proposal_ids: batchIds, reason: `approved ${action}` },
+        approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
+      });
+      const approvalCall = requireApprovalRequestCall(
+        `skill_workshop batch ${action} approval request`,
+      );
+      expect(validatePluginApprovalRequestParams(approvalCall.request)).toBe(true);
+      expect(approvalCall.request.title).toBe(`${verb} ${count} workspace skill proposals`);
+      if (count === 2) {
+        expect(approvalCall.request.description).toBe(
+          `${verb} 2 scoped pending workspace skill proposals: ${batchIds.join(", ")}.`,
+        );
+      } else {
+        const listHash = createHash("sha256").update(JSON.stringify(batchIds)).digest("hex");
+        expect(approvalCall.request.description).toContain(`List SHA-256: ${listHash}.`);
+        expect(approvalCall.request.description).toContain("more)");
+      }
+      expect(approvalCall.request.severity).toBe(severity);
+      expect(approvalCall.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(approvalCall.request.toolName).toBe("skill_workshop");
+      expect(approvalCall.request.timeoutMs).toBe(540_000);
+    },
+  );
+
+  it("honors configured skills.workshop.approvalTimeoutMs on lifecycle approvals", async () => {
+    mockCallGatewayTool.mockResolvedValueOnce({
+      id: "skill-workshop-configured-timeout-approval",
+      decision: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+
+    const result = await runBeforeToolCallHook({
+      toolName: "skill_workshop",
+      params: { action: "apply", proposal_id: "weather-20260530-a1b2c3d4e5" },
+      toolCallId: "call-skill-configured-timeout",
+      ctx: {
+        agentId: "main",
+        sessionKey: "main",
+        config: {
+          skills: {
+            workshop: {
+              approvalPolicy: "pending",
+              approvalTimeoutMs: 420_000,
+            },
+          },
+        },
+      },
+    });
+
+    expect(result).toEqual({
+      blocked: false,
+      params: { action: "apply", proposal_id: "weather-20260530-a1b2c3d4e5" },
+      approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+    const approvalCall = requireApprovalRequestCall("skill_workshop configured timeout approval");
+    expect(approvalCall.request.timeoutMs).toBe(420_000);
   });
 
   it("runs trusted policies before skill_workshop lifecycle approval", async () => {

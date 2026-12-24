@@ -156,6 +156,15 @@ export type SkillProposalActionInput = {
   reason?: string;
 };
 
+export type SkillProposalBatchInput = {
+  workspaceDir: string;
+  config?: OpenClawConfig;
+  proposalIds: readonly string[];
+  reason?: string;
+};
+
+export type SkillProposalBatchRejectInput = SkillProposalBatchInput;
+
 export type SkillProposalReadResult = {
   record: SkillProposalRecord;
   content: string;

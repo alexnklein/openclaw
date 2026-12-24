@@ -1338,6 +1338,7 @@ export const OpenClawSchema = z
               .strict()
               .optional(),
             approvalPolicy: z.union([z.literal("pending"), z.literal("auto")]).optional(),
+            approvalTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
             allowSymlinkTargetWrites: z.boolean().optional(),
             maxPending: z.number().int().min(1).optional(),
             maxSkillBytes: z.number().int().min(1).optional(),

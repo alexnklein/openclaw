@@ -561,6 +561,33 @@ describe("POST /tools/invoke", () => {
     expect(body.result).toEqual({ ok: true, result: [] });
   });
 
+  it.each([
+    { caller: "admin", headers: gatewayAdminHeaders(), routesApproval: true },
+    { caller: "write-only", headers: gatewayAuthHeaders(), routesApproval: false },
+  ])("handles approval destination headers for a $caller HTTP caller", async (testCase) => {
+    allowAgentsListForMain();
+
+    const res = await invokeTool({
+      port: sharedPort,
+      headers: {
+        ...testCase.headers,
+        "x-openclaw-message-channel": "telegram",
+        "x-openclaw-message-to": "-1001234567890",
+        "x-openclaw-account-id": "work",
+        "x-openclaw-thread-id": "42",
+      },
+      tool: "agents_list",
+      sessionKey: "main",
+    });
+
+    await expectOkInvokeResponse(res);
+    const ctx = firstHookCallArg().ctx;
+    expect(ctx?.turnSourceChannel).toBe(testCase.routesApproval ? "telegram" : undefined);
+    expect(ctx?.turnSourceTo).toBe(testCase.routesApproval ? "-1001234567890" : undefined);
+    expect(ctx?.turnSourceAccountId).toBe(testCase.routesApproval ? "work" : undefined);
+    expect(ctx?.turnSourceThreadId).toBe(testCase.routesApproval ? "42" : undefined);
+  });
+
   it("uses before_tool_call adjusted params for HTTP tool execution", async () => {
     setMainAllowedTools({ allow: ["tools_invoke_test"] });
     hookMocks.runBeforeToolCallHook.mockImplementationOnce(async () => ({

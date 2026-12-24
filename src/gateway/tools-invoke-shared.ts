@@ -257,6 +257,15 @@ export async function invokeGatewayTool(params: {
         agentId,
         config: params.cfg,
         sessionKey,
+        // Only an authenticated owner may supply an approval delivery route.
+        ...(params.senderIsOwner && params.messageChannel && params.agentTo
+          ? {
+              turnSourceChannel: params.messageChannel,
+              turnSourceTo: params.agentTo,
+              turnSourceAccountId: params.accountId,
+              turnSourceThreadId: params.agentThreadId,
+            }
+          : {}),
         loopDetection: resolveToolLoopDetectionConfig({ cfg: params.cfg, agentId }),
       },
       approvalMode: params.approvalMode,

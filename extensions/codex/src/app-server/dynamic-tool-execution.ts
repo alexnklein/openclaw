@@ -29,11 +29,12 @@ export const CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS = 60_000;
 /** Timeout for message-delivery dynamic tool calls. */
 export const CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS = 120_000;
 /**
- * Timeout for Skill Workshop calls. Lifecycle actions can wait up to 120s for
- * plugin approval, plus 10s of gateway transport grace. Keep the outer dynamic
- * tool watchdog above that inner budget so approvals can resolve normally.
+ * Timeout for Skill Workshop calls. Single-item lifecycle actions wait up to
+ * 120s for plugin approval, while scoped batch actions default to 540s. Keep the
+ * outer dynamic tool watchdog above the active approval budget plus 30s grace.
  */
 export const CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS = 150_000;
+export const CODEX_DYNAMIC_SKILL_WORKSHOP_BATCH_TOOL_TIMEOUT_MS = 570_000;
 const LOG_FIELD_MAX_LENGTH = 160;
 
 type DynamicToolTimeoutDetails = {
@@ -448,7 +449,7 @@ export function resolveDynamicToolCallTimeoutMs(params: {
 }): number {
   return clampDynamicToolTimeoutMs(
     readDynamicToolCallTimeoutMs(params.call.arguments) ??
-      readConfiguredDynamicToolTimeoutMs(params.call.tool, params.config) ??
+      readConfiguredDynamicToolTimeoutMs(params.call, params.config) ??
       CODEX_DYNAMIC_TOOL_TIMEOUT_MS,
   );
 }
@@ -460,10 +461,22 @@ function readDynamicToolCallTimeoutMs(value: JsonValue | undefined): number | un
   return readPositiveFiniteTimeoutMs(value.timeoutMs);
 }
 
+function hasBatchWorkshopProposalIds(value: JsonValue | undefined): boolean {
+  if (
+    !isJsonObject(value) ||
+    !Array.isArray(value.proposal_ids) ||
+    value.proposal_ids.length === 0
+  ) {
+    return false;
+  }
+  return value.action === "apply" || value.action === "reject";
+}
+
 function readConfiguredDynamicToolTimeoutMs(
-  toolName: string,
+  call: CodexDynamicToolCallParams,
   config: EmbeddedRunAttemptParams["config"],
 ): number | undefined {
+  const toolName = call.tool;
   if (toolName === "image_generate") {
     const imageGenerationModel = config?.agents?.defaults?.imageGenerationModel;
     if (!imageGenerationModel || typeof imageGenerationModel !== "object") {
@@ -487,6 +500,18 @@ function readConfiguredDynamicToolTimeoutMs(
   }
 
   if (toolName === "skill_workshop") {
+    const configuredApprovalTimeoutMs = readPositiveFiniteTimeoutMs(
+      config?.skills?.workshop?.approvalTimeoutMs,
+    );
+    if (configuredApprovalTimeoutMs !== undefined) {
+      return Math.max(
+        CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS,
+        Math.min(CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS, configuredApprovalTimeoutMs) + 30_000,
+      );
+    }
+    if (hasBatchWorkshopProposalIds(call.arguments)) {
+      return CODEX_DYNAMIC_SKILL_WORKSHOP_BATCH_TOOL_TIMEOUT_MS;
+    }
     return CODEX_DYNAMIC_SKILL_WORKSHOP_TOOL_TIMEOUT_MS;
   }
 
